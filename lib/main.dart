@@ -4,13 +4,93 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:percent_indicator/circular_percent_indicator.dart';
 import 'package:flutter/services.dart';
-import 'splash_screen.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'firebase_options.dart';
+import 'history.dart';
+import 'login_screen.dart'; // Import the new login screen
 
-void main() {
-  runApp(MaterialApp(debugShowCheckedModeBanner: false, home: SplashScreen()));
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  runApp(const MyApp());
 }
 
-// --------- Recommendation Model ---------
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Mobile Air Quality',
+      home: AuthWrapper(), // Start with an authentication wrapper
+    );
+  }
+}
+
+// This widget checks the auth state and shows the correct screen
+class AuthWrapper extends StatelessWidget {
+  const AuthWrapper({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snapshot.hasData) {
+          return const MainScreen(); // User is logged in
+        }
+        // UPDATED: Show the LogInScreen first
+        return LogInScreen(); // User is not logged in
+      },
+    );
+  }
+}
+
+// --------- Firestore Service ---------
+class FirestoreService {
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+
+  Future<void> addUser(String uid, String fullName, String email) async {
+    await _firestore.collection('users').doc(uid).set({
+      'full_name': fullName,
+      'email': email,
+      'created_at': FieldValue.serverTimestamp(),
+    });
+  }
+}
+
+// --------- Firebase Auth Helper ---------
+class AuthService {
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+
+  Future<User?> signUp(String fullName, String email, String password) async {
+    try {
+      UserCredential userCredential = await _auth
+          .createUserWithEmailAndPassword(email: email, password: password);
+
+      await FirestoreService().addUser(
+        userCredential.user!.uid,
+        fullName,
+        email,
+      );
+
+      return userCredential.user;
+    } on FirebaseAuthException catch (e) {
+      debugPrint('Sign up failed: ${e.message}');
+      return null;
+    }
+  }
+}
+
+// --------- Gas Recommendation Model ---------
 class GasRecommendation {
   final String title;
   final String status;
@@ -23,7 +103,7 @@ class GasRecommendation {
   });
 }
 
-// --------- Helper for sensor status ---------
+// --------- Sensor Data Helper ---------
 class SensorData {
   static String getStatusIcon(double value, String type) {
     if (type == "CO2") {
@@ -40,18 +120,20 @@ class SensorData {
 
 // --------- Main Screen ---------
 class MainScreen extends StatefulWidget {
+  const MainScreen({super.key});
+
   @override
   _MainScreenState createState() => _MainScreenState();
 }
 
 class _MainScreenState extends State<MainScreen> {
   int _currentIndex = 0;
-  late List<Widget> _screens;
+  late final List<Widget> _screens;
 
   @override
   void initState() {
     super.initState();
-    _screens = [HomeScreen(), Center(child: Text("History Page"))];
+    _screens = [const HomeScreen(), HistoryScreen()];
   }
 
   @override
@@ -76,6 +158,8 @@ class _MainScreenState extends State<MainScreen> {
 
 // --------- Home Screen ---------
 class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
   @override
   _HomeScreenState createState() => _HomeScreenState();
 }
@@ -152,14 +236,12 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    // ✅ Keep system UI visible
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     timer = Timer.periodic(const Duration(seconds: 3), (_) => fetchData());
   }
 
   @override
   void dispose() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     timer?.cancel();
     super.dispose();
   }
@@ -174,15 +256,15 @@ class _HomeScreenState extends State<HomeScreen> {
         final nh3Data = jsonDecode(nh3Response.body);
 
         setState(() {
-          co2Level = (co2Data['co2'] ?? 0).toDouble();
-          ammoniaLevel = (nh3Data['ammonia'] ?? 0).toDouble();
+          co2Level = double.tryParse(co2Data['co2'].toString()) ?? 0.0;
+          ammoniaLevel = double.tryParse(nh3Data['ammonia'].toString()) ?? 0.0;
 
           if (selectedOption == "Carbon Dioxide") displayValue = co2Level;
           if (selectedOption == "Ammonia") displayValue = ammoniaLevel;
         });
       }
     } catch (e) {
-      print("Fetch failed: $e");
+      debugPrint("Fetch failed: $e");
     }
   }
 
@@ -193,7 +275,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        // ✅ Background combination
         Column(
           children: [
             ClipRect(
@@ -216,8 +297,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-
-        // ✅ Foreground content
         Positioned.fill(
           child: SafeArea(
             child: SingleChildScrollView(
@@ -244,7 +323,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // ======= Helper Widgets =======
   Widget _buildAirQualityDropdown() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
